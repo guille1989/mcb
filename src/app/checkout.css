@@ -876,3 +876,56 @@
 
 .co-summary-total span:last-child { color: var(--yellow); }
 
+.co-summary-discount {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--yellow);
+}
+
+/* Promo code */
+.co-promo-input { text-transform: uppercase; }
+.co-promo-input::placeholder { text-transform: none; }
+
+.co-promo-btn {
+  align-self: stretch;
+  padding: 0 18px;
+  background: var(--yellow);
+  color: #0a0a0a;
+  border: none;
+  font-family: var(--font-bebas), 'Bebas Neue', sans-serif;
+  font-size: 16px;
+  letter-spacing: 2px;
+  cursor: pointer;
+}
+
+.co-promo-btn:disabled { opacity: 0.4; cursor: default; }
+
+.co-promo-applied {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px solid rgba(245,196,0,0.55);
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--yellow);
+}
+
+.co-promo-remove {
+  background: none;
+  border: none;
+  color: var(--white);
+  opacity: 0.6;
+  font-family: inherit;
+  font-size: 10px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.co-promo-remove:hover { opacity: 1; }
+

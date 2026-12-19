@@ -55,6 +55,9 @@ const ORIGIN_COUNTS_EMPTY: OriginCounts = { huila: 0, tolima: 0, cauca: 0 };
 type CartItem = { productId: number; name: string; subtitle: string; price: number; qty: number; image: string };
 type ShippingData = { name: string; phone: string; phoneIso: string; email: string; country: string; department: string; city: string; address: string; apt: string; postalCode: string; notes: string };
 type Errors = Partial<Record<keyof ShippingData, string>>;
+// A promo code the server accepted. It is only used to show the discount: the server checks
+// the code again and works out the amount itself.
+type AppliedPromo = { code: string; discountCentsPerPack: number };
 
 const SHIPPING_EMPTY: ShippingData = { name: "", phone: "", phoneIso: "", email: "", country: "", department: "", city: "", address: "", apt: "", postalCode: "", notes: "" };
 
@@ -81,7 +84,7 @@ function cartSachets(cart: CartItem[]): number {
 const DRAFT_KEY = "mcb_checkout_draft";
 const DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 type PaymentDraft = { reference: string | null; checkoutKey?: string; recoveryToken?: string };
-type CheckoutDraft = PaymentDraft & { step: 1 | 3; cart: CartItem[]; shipping: ShippingData };
+type CheckoutDraft = PaymentDraft & { step: 1 | 3; cart: CartItem[]; shipping: ShippingData; promo: AppliedPromo | null };
 
 function saveDraft(draft: CheckoutDraft) {
   try {
@@ -132,7 +135,10 @@ function loadDraft(): CheckoutDraft | null {
     const reference = typeof stored.reference === "string" ? stored.reference : null;
     const checkoutKey = typeof stored.checkoutKey === "string" ? stored.checkoutKey : undefined;
     const recoveryToken = typeof stored.recoveryToken === "string" ? stored.recoveryToken : undefined;
-    return { step: stored.step === 3 ? 3 : 1, cart, shipping, reference, checkoutKey, recoveryToken };
+    const promo = typeof stored.promo?.code === "string" && Number.isInteger(stored.promo?.discountCentsPerPack)
+      ? { code: stored.promo.code, discountCentsPerPack: stored.promo.discountCentsPerPack }
+      : null;
+    return { step: stored.step === 3 ? 3 : 1, cart, shipping, reference, checkoutKey, recoveryToken, promo };
   } catch {
     return null;
   }
@@ -140,6 +146,15 @@ function loadDraft(): CheckoutDraft | null {
 
 function PriceTag({ eur }: { eur: number }) {
   return <>€{eur.toFixed(2)}</>;
+}
+
+// Each pack's price with the promo discount taken off, never below zero.
+function packPrice(item: CartItem, promo: AppliedPromo | null) {
+  return Math.max(item.price - (promo?.discountCentsPerPack ?? 0) / 100, 0);
+}
+
+function cartTotal(cart: CartItem[], promo: AppliedPromo | null) {
+  return cart.reduce((s, c) => s + packPrice(c, promo) * c.qty, 0);
 }
 
 // ─── Icons ───────────────────────────────────────────────────────────────────
@@ -206,9 +221,10 @@ function ProgressBar({ step }: { step: 1 | 2 | 3 }) {
 }
 
 // ─── Order Summary (shared) ───────────────────────────────────────────────────
-function OrderSummary({ cart, setCart }: { cart: CartItem[]; setCart: React.Dispatch<React.SetStateAction<CartItem[]>> }) {
+function OrderSummary({ cart, setCart, promo }: { cart: CartItem[]; setCart: React.Dispatch<React.SetStateAction<CartItem[]>>; promo: AppliedPromo | null }) {
   const { t } = useLocale();
-  const total = cart.reduce((s, c) => s + c.price * c.qty, 0);
+  const total = cartTotal(cart, promo);
+  const discount = cartTotal(cart, null) - total;
 
   const change = (id: number, delta: number) =>
     setCart((prev) => {
@@ -243,6 +259,12 @@ function OrderSummary({ cart, setCart }: { cart: CartItem[]; setCart: React.Disp
           </div>
         ))}
       </div>
+      {promo && discount > 0 && (
+        <div className="co-summary-discount">
+          <span>{t.checkout.shipping.promoDiscount(promo.code)}</span>
+          <span>−<PriceTag eur={discount} /></span>
+        </div>
+      )}
       <div className="co-summary-total">
         <span>{t.checkout.shipping.total}</span>
         <span><PriceTag eur={total} /></span>
@@ -434,8 +456,73 @@ function Field({ label, name, value, onChange, error, type = "text", placeholder
   );
 }
 
-function StepShipping({ cart, setCart, origins, shipping, setShipping, payment, onPaymentChange, onRecoveryUnavailable, onBack }: {
+function PromoCodeField({ promo, setPromo }: { promo: AppliedPromo | null; setPromo: (promo: AppliedPromo | null) => void }) {
+  const { t } = useLocale();
+  const [code, setCode] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const apply = async () => {
+    if (!code.trim()) return;
+    setChecking(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/checkout/promo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 404) {
+        setError(t.checkout.shipping.promoInvalid);
+      } else if (!res.ok || typeof data?.code !== "string" || !Number.isInteger(data?.discountCentsPerPack)) {
+        setError(t.checkout.payment.genericError);
+      } else {
+        setPromo({ code: data.code, discountCentsPerPack: data.discountCentsPerPack });
+        setCode("");
+      }
+    } catch {
+      setError(t.checkout.payment.genericError);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  if (promo) {
+    return (
+      <div className="co-promo-applied">
+        <span>{t.checkout.shipping.promoApplied(promo.code)}</span>
+        <button type="button" className="co-promo-remove" onClick={() => setPromo(null)}>{t.checkout.shipping.promoRemove}</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="co-field">
+      <div className={`co-input-wrap${error ? " co-input-wrap--err" : ""}`}>
+        <input
+          type="text"
+          value={code}
+          onChange={(e) => { setCode(e.target.value); setError(null); }}
+          // Enter applies the code instead of submitting the whole form.
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void apply(); } }}
+          placeholder={t.checkout.shipping.promoPh}
+          className="co-input co-promo-input"
+          autoCapitalize="characters"
+          aria-label={t.checkout.shipping.promoSection}
+        />
+        <button type="button" className="co-promo-btn" onClick={() => void apply()} disabled={checking || !code.trim()}>
+          {checking ? "…" : t.checkout.shipping.promoApply}
+        </button>
+      </div>
+      {error && <span className="co-err-msg">{error}</span>}
+    </div>
+  );
+}
+
+function StepShipping({ cart, setCart, origins, shipping, setShipping, promo, setPromo, payment, onPaymentChange, onRecoveryUnavailable, onBack }: {
   cart: CartItem[]; setCart: React.Dispatch<React.SetStateAction<CartItem[]>>; origins: OriginCounts; shipping: ShippingData; setShipping: React.Dispatch<React.SetStateAction<ShippingData>>;
+  promo: AppliedPromo | null; setPromo: (promo: AppliedPromo | null) => void;
   payment: PaymentDraft; onPaymentChange: (payment: PaymentDraft) => void; onRecoveryUnavailable: () => void; onBack: () => void;
 }) {
   const [errors, setErrors] = useState<Errors>({});
@@ -482,6 +569,7 @@ function StepShipping({ cart, setCart, origins, shipping, setShipping, payment, 
           origins,
           shipping,
           locale,
+          promoCode: promo?.code,
         }),
       });
       const data = await res.json().catch(() => null);
@@ -490,12 +578,17 @@ function StepShipping({ cart, setCart, origins, shipping, setShipping, payment, 
         onRecoveryUnavailable();
         return;
       }
+      if (data?.code === "PROMO_INVALID") {
+        // The code stopped being valid since it was applied: drop it so the full price shows.
+        setPromo(null);
+        throw new Error(t.checkout.shipping.promoExpired);
+      }
       if (!res.ok || !data?.url) throw new Error(t.checkout.payment.orderError);
 
       // Saved right here: the draft effect wouldn't get to run before the page unloads.
       const updatedPayment = { ...payment, reference: data.reference };
       onPaymentChange(updatedPayment);
-      saveDraft({ step: 3, cart, shipping, ...updatedPayment });
+      saveDraft({ step: 3, cart, shipping, promo, ...updatedPayment });
 
       // `paying` stays on — this page is about to be replaced by Stripe's.
       window.location.assign(data.url);
@@ -506,7 +599,7 @@ function StepShipping({ cart, setCart, origins, shipping, setShipping, payment, 
   };
 
   const totalItems = cart.reduce((s, c) => s + c.qty, 0);
-  const totalPrice = cart.reduce((s, c) => s + c.price * c.qty, 0);
+  const totalPrice = cartTotal(cart, promo);
 
   return (
     <div className="co-step2">
@@ -530,7 +623,7 @@ function StepShipping({ cart, setCart, origins, shipping, setShipping, payment, 
           </button>
           {summaryOpen && (
             <div className="co-summary-mobile-body">
-              <OrderSummary cart={cart} setCart={setCart} />
+              <OrderSummary cart={cart} setCart={setCart} promo={promo} />
             </div>
           )}
         </div>
@@ -596,6 +689,12 @@ function StepShipping({ cart, setCart, origins, shipping, setShipping, payment, 
             />
           </div>
 
+          {/* Promo code */}
+          <div className="co-form-section">
+            <div className="co-section-label"><Bolt size={15} /> {t.checkout.shipping.promoSection} <span className="co-optional">{t.checkout.shipping.optional}</span></div>
+            <PromoCodeField promo={promo} setPromo={setPromo} />
+          </div>
+
           {/* Payment */}
           <div className="co-payment-ph">
             <LockIcon />
@@ -617,7 +716,7 @@ function StepShipping({ cart, setCart, origins, shipping, setShipping, payment, 
           <div className="co-sidebar-title">
             <SkullIcon size={20} /> {t.checkout.shipping.yourOrder}
           </div>
-          <OrderSummary cart={cart} setCart={setCart} />
+          <OrderSummary cart={cart} setCart={setCart} promo={promo} />
         </aside>
       </div>
     </div>
@@ -631,6 +730,7 @@ export function CheckoutFlow() {
   const [cart, setCart] = useState<CartItem[]>(() => [toCartItem(SACHET_OPTIONS[0])]);
   const [origins, setOrigins] = useState<OriginCounts>(ORIGIN_COUNTS_EMPTY);
   const [shipping, setShipping] = useState<ShippingData>(SHIPPING_EMPTY);
+  const [promo, setPromo] = useState<AppliedPromo | null>(null);
   // Saved drafts live in localStorage, which the server can't read, so they're restored
   // after mount; the content stays hidden until then to avoid flashing step 1.
   const [restored, setRestored] = useState(false);
@@ -676,6 +776,7 @@ export function CheckoutFlow() {
       if (draft) {
         setCart(draft.cart);
         setShipping(draft.shipping);
+        setPromo(draft.promo);
         setStep(draft.step);
       }
       setPayment({
@@ -692,8 +793,8 @@ export function CheckoutFlow() {
 
   useEffect(() => {
     if (!restored) return;
-    if (step === 1 || step === 3) saveDraft({ step, cart, shipping, ...payment });
-  }, [restored, step, cart, shipping, payment]);
+    if (step === 1 || step === 3) saveDraft({ step, cart, shipping, promo, ...payment });
+  }, [restored, step, cart, shipping, promo, payment]);
 
   useEffect(() => {
     if (step >= 2 && cart.length === 0) setStep(1);
@@ -718,6 +819,7 @@ export function CheckoutFlow() {
     setRecoveryError(false);
     setCartAndResetOrigins([toCartItem(SACHET_OPTIONS[0])]);
     setShipping(SHIPPING_EMPTY);
+    setPromo(null);
     setPayment({ reference: null, checkoutKey: window.crypto.randomUUID?.() });
     setStep(1);
   };
@@ -762,6 +864,8 @@ export function CheckoutFlow() {
               origins={huilaOnlyOrigins}
               shipping={shipping}
               setShipping={setShipping}
+              promo={promo}
+              setPromo={setPromo}
               payment={payment}
               onPaymentChange={setPayment}
               onRecoveryUnavailable={() => setRecoveryError(true)}

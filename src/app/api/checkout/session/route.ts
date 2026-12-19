@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { getStripe, getSiteUrl } from "@/lib/stripe";
 import { CURRENCY, priceCart } from "@/lib/catalog";
+import { findPromo } from "@/lib/promo";
 import {
   CHECKOUT_KEY, ORDER_REFERENCE, checkoutKeyHash, claimOrderAction, hasLaterLegacyCheckout,
   readRecoveryToken, releaseOrderAction,
@@ -21,7 +22,13 @@ function clean(value: unknown) {
 export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
 
-  const priced = priceCart(body?.cart);
+  // A code that was typed but isn't valid is refused rather than silently charged in full.
+  const promo = findPromo(body?.promoCode);
+  if (body?.promoCode && !promo) {
+    return NextResponse.json({ error: "Invalid promo code", code: "PROMO_INVALID" }, { status: 400 });
+  }
+
+  const priced = priceCart(body?.cart, promo?.discountCentsPerPack);
   if (!priced) {
     return NextResponse.json({ error: "Invalid cart" }, { status: 400 });
   }
@@ -156,7 +163,11 @@ export async function POST(req: Request) {
     const shipTo = [shipping.address, shipping.apt, shipping.city, shipping.department, shipping.country, shipping.postalCode]
       .filter(Boolean)
       .join(", ");
-    const metadata = { reference, ship_to: `${shipping.name} — ${shipTo}`.slice(0, 500) };
+    const metadata = {
+      reference,
+      ship_to: `${shipping.name} — ${shipTo}`.slice(0, 500),
+      ...(promo ? { promo_code: promo.code } : {}),
+    };
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       locale,
@@ -172,7 +183,7 @@ export async function POST(req: Request) {
           unit_amount: l.unitAmountCents,
           product_data: {
             name: "MCB PERSONAL",
-            description: `${l.sachetsPerPack} sachets`,
+            description: promo ? `${l.sachetsPerPack} sachets · ${promo.code}` : `${l.sachetsPerPack} sachets`,
           },
         },
       })),

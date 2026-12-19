@@ -19,7 +19,8 @@ export type PricedCart = {
 };
 
 // Returns null if the cart is empty or holds an unknown product / invalid quantity.
-export function priceCart(cart: unknown): PricedCart | null {
+// A promo discount comes off each pack's price, never below zero.
+export function priceCart(cart: unknown, discountCentsPerPack = 0): PricedCart | null {
   if (!Array.isArray(cart) || cart.length === 0) return null;
 
   const lines: PricedCart["lines"] = [];
@@ -27,7 +28,7 @@ export function priceCart(cart: unknown): PricedCart | null {
     const option = SACHET_OPTIONS.find((o) => o.id === item?.productId);
     const qty = item?.qty;
     if (!option || !Number.isInteger(qty) || qty < 1 || qty > MAX_PACKS_PER_ITEM) return null;
-    lines.push({ productId: option.id, qty, sachetsPerPack: option.qty, unitAmountCents: Math.round(option.price * 100) });
+    lines.push({ productId: option.id, qty, sachetsPerPack: option.qty, unitAmountCents: Math.max(Math.round(option.price * 100) - discountCentsPerPack, 0) });
   }
 
   const doseQty = lines.reduce((s, l) => s + l.sachetsPerPack * l.qty, 0);
